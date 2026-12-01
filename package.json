@@ -1,0 +1,23 @@
+{
+  "name": "metro-canvas",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "MetroCanvas：基于真实高德/ArcGIS/OSM 底图的城市地铁沙盘设计器（天津 / 北京城六区）",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 43210",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 43211",
+    "bake": "node scripts/bake-cities.mjs"
+  },
+  "dependencies": {
+    "ol": "^10.10.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "vitest": "^5.1.2"
+  }
+}
