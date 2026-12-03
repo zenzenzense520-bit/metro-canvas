@@ -1,3 +1,5 @@
+> 🎮 **[点击一键在线游玩 MetroCanvas（GitHub Pages）](https://zenzenzense520-bit.github.io/metro-canvas/)**
+
 # MetroCanvas · 真实地图地铁沙盘设计器
 
 [![CI](https://github.com/zenzenzense520-bit/metro-canvas/actions/workflows/ci.yml/badge.svg)](https://github.com/zenzenzense520-bit/metro-canvas/actions/workflows/ci.yml)
@@ -34,7 +36,7 @@ npm run dev         # 启动开发服务器 http://localhost:43210
 ## 目录结构
 
 ```text
-├── .github/workflows/ci.yml   # GitHub Actions CI（typecheck + test + build）
+├── .github/workflows/ci.yml   # GitHub Actions CI（typecheck + test + build + Pages 部署）
 ├── scripts/bake-cities.mjs    # OSM Overpass 城市水系/站点可选烘焙脚本
 ├── src/
 │   ├── data/                  # 天津/北京城六区预设数据与加载器
