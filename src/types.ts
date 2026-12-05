@@ -1,17 +1,17 @@
-export type CityId = 'tianjin' | 'beijing';
+export type RegionId = 'jjj' | 'shsz' | 'gba';
 
 export type BasemapStyle =
   | 'amap-dark'
   | 'amap-light'
   | 'arcgis-dark'
   | 'osm-dark'
-  | 'osm-light'
-  | 'schematic-dark'
-  | 'schematic-light';
+  | 'osm-light';
 
 export type ToolMode = 'draw' | 'select' | 'move' | 'delete';
 
 export type LineGeometryMode = 'octilinear' | 'bezier' | 'straight';
+
+export type LineTier = 'metro' | 'express';
 
 export type LandmarkKind = 'hub' | 'biz' | 'edu' | 'res';
 
@@ -24,15 +24,31 @@ export interface RiverFeature {
 
 export interface Landmark {
   name: string;
+  cityTag: string;
   kind: LandmarkKind;
   weight: number;
   wgs: [number, number];
   gcj: [number, number];
 }
 
+export interface CameraPreset {
+  id: string;
+  label: string;
+  centerWgs: [number, number];
+  zoom: number;
+}
+
+export interface CityZoneLabel {
+  name: string;
+  sublabel?: string;
+  wgs: [number, number];
+  major?: boolean;
+}
+
 export interface PresetLine {
   name: string;
   color: string;
+  tier: LineTier;
   stations: {
     name: string;
     wgs: [number, number];
@@ -40,14 +56,18 @@ export interface PresetLine {
   }[];
 }
 
-export interface CityDataset {
-  id: CityId;
+export interface RegionDataset {
+  id: RegionId;
   name: string;
+  shortName: string;
   subtitle: string;
+  accentColor: string;
   centerWgs: [number, number];
   centerGcj: [number, number];
   zoom: number;
   bboxWgs: [number, number, number, number];
+  cameras: CameraPreset[];
+  cityZones: CityZoneLabel[];
   rivers: RiverFeature[];
   presetLines: PresetLine[];
   landmarks: Landmark[];
@@ -65,6 +85,7 @@ export interface MetroLine {
   id: string;
   name: string;
   color: string;
+  tier: LineTier;
   stationIds: string[];
   isLoop: boolean;
   trainCount: number;
@@ -84,6 +105,7 @@ export interface TrainState {
 
 export interface NetworkMetrics {
   totalLengthKm: number;
+  expressLineCount: number;
   stationCount: number;
   interchangeCount: number;
   riverCrossings: number;
@@ -95,8 +117,8 @@ export interface NetworkMetrics {
 }
 
 export interface SavedSandboxState {
-  version: 1;
-  cityId: CityId;
+  version: 2;
+  regionId: RegionId;
   lineGeometryMode: LineGeometryMode;
   stations: Station[];
   lines: MetroLine[];

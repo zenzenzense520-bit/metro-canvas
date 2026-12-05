@@ -64,50 +64,55 @@ export class MetroCanvasRenderer {
     const height = this.canvas.clientHeight || 1;
     const ctx = this.ctx;
     const isLight = viewport.isLightBackground();
-    const isSchematic = viewport.isSchematic();
+    const zoom = viewport.getZoom();
 
     ctx.clearRect(0, 0, width, height);
 
-    // 1. 纯享拓扑模式背景网格（仿 OFMP / Mini Metro 画布）
-    if (isSchematic) {
-      this.drawSchematicBackground(ctx, width, height, isLight);
+    // 1. 小比例尺都市圈片区标识（如 北京 / 北三县 / 廊坊 / 天津）
+    if (zoom <= 11.4) {
+      this.drawCityZoneBadges(ctx, model, viewport, isLight);
     }
 
-    // 2. 水系高亮层（帮助判断跨河段，在纯享模式或开启显示水系时展现）
-    if (opts.showRivers || isSchematic) {
-      this.drawRivers(ctx, model, viewport, isLight, isSchematic);
+    // 2. 水系/海域高亮层
+    if (opts.showRivers) {
+      this.drawRivers(ctx, model, viewport, isLight, false);
     }
 
-    // 3. 800m 步行辐射圈
+    // 3. 辐射覆盖圈（小比例尺下展示 2km 都市圈辐射，放大后展示 800m 步行圈）
     if (opts.showCatchment) {
       this.drawCatchmentZones(ctx, model, viewport, isLight);
     }
 
-    // 4. 城市真实需求热力节点（仅画光点，文字放在第 9 步统一做避让）
+    // 4. 城市热点光点（文字留在步骤 9 统一做避让）
     if (opts.showLandmarks) {
       this.drawLandmarkDots(ctx, model, viewport);
     }
 
-    // 5. 计算并线偏移并渲染所有地铁线路
+    // 5. 计算并线偏移并渲染所有地铁与跨城快线
     this.cachedLinePaths.clear();
     const edgeLines = this.collectSharedEdges(model.lines);
-    const zoomScale = Math.max(0.7, Math.min(1.45, (viewport.getZoom() - 9) * 0.24));
-    const lineWidth = Math.max(4.5, 6.2 * zoomScale);
+    const zoomScale = Math.max(0.62, Math.min(1.4, (zoom - 7.8) * 0.22));
+    const baseLineWidth = Math.max(3.8, 5.8 * zoomScale);
 
-    for (const line of model.lines) {
+    // 先画普通市区地铁，再画跨城快线置顶呈现骨架感
+    const sortedLines = [...model.lines].sort((a, b) =>
+      a.tier === b.tier ? 0 : a.tier === 'express' ? 1 : -1
+    );
+
+    for (const line of sortedLines) {
       if (!line.visible || line.stationIds.length < 2) continue;
-      const pts = this.computeOffsetPtsForLine(line, model, viewport, edgeLines, lineWidth);
+      const lw = line.tier === 'express' ? baseLineWidth * 1.18 : baseLineWidth * 0.92;
+      const pts = this.computeOffsetPtsForLine(line, model, viewport, edgeLines, baseLineWidth);
       if (pts.length < 2) continue;
       const sampled = sampleLinePath(pts, model.lineGeometryMode, line.isLoop);
       this.cachedLinePaths.set(line.id, sampled);
-      this.drawMetroTrack(ctx, sampled, line, lineWidth, isLight, model.activeLineId === line.id);
+      this.drawMetroTrack(ctx, sampled, line, lw, isLight, model.activeLineId === line.id);
     }
 
-    // 6. 绘制鼠标实时预览线与过河 / 距离 / 磁吸提示
+    // 6. 绘制鼠标实时预览线与跨河 / 距离 / 磁吸提示
     if (opts.toolMode === 'draw' && opts.hoverPx && opts.hoverWgs) {
-      this.drawDrawingPreview(ctx, model, viewport, opts, lineWidth, isLight);
+      this.drawDrawingPreview(ctx, model, viewport, opts, baseLineWidth, isLight);
     } else if (opts.toolMode === 'select' && opts.hoverLineHit) {
-      // 悬停在线段上提示可点击加站
       const [hx, hy] = opts.hoverLineHit.closestPx;
       ctx.save();
       ctx.beginPath();
@@ -121,12 +126,12 @@ export class MetroCanvasRenderer {
     }
 
     // 7. 绘制运行中的轻量列车
-    this.drawTrains(ctx, model, lineWidth, isLight);
+    this.drawTrains(ctx, model, baseLineWidth, isLight);
 
     // 8. 绘制站点、换乘胶囊与候车小图形
     this.drawStations(ctx, model, viewport, opts, zoomScale, isLight);
 
-    // 9. 智能避让站点 + 热点标签（站点优先，热点补充，绝不重叠）
+    // 9. 智能避让站点 + 热点标签
     const placed: LabelBox[] = [];
     if (opts.showLabels) {
       this.drawStationLabels(ctx, model, viewport, zoomScale, isLight, placed);
@@ -136,22 +141,30 @@ export class MetroCanvasRenderer {
     }
   }
 
-  private drawSchematicBackground(
+  private drawCityZoneBadges(
     ctx: CanvasRenderingContext2D,
-    width: number,
-    height: number,
+    model: MetroSandboxModel,
+    viewport: ViewportEngine,
     isLight: boolean
   ): void {
+    const zoom = viewport.getZoom();
+    const fade = Math.max(0.15, Math.min(0.85, (11.6 - zoom) / 2.0));
     ctx.save();
-    ctx.fillStyle = isLight ? '#f4f1ea' : '#090e1a';
-    ctx.fillRect(0, 0, width, height);
-
-    // 建筑工程感点阵网格
-    const step = 36;
-    ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.10)' : 'rgba(148, 163, 184, 0.14)';
-    for (let x = step / 2; x < width; x += step) {
-      for (let y = step / 2; y < height; y += step) {
-        ctx.fillRect(x - 0.75, y - 0.75, 1.5, 1.5);
+    ctx.textAlign = 'center';
+    for (const z of model.region.cityZones) {
+      const [x, y] = viewport.project(z.wgs);
+      const size = z.major ? 22 : 14;
+      ctx.font = `800 ${size}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+      ctx.fillStyle = isLight
+        ? `rgba(15, 23, 42, ${0.14 * fade})`
+        : `rgba(226, 232, 240, ${0.15 * fade})`;
+      ctx.fillText(z.name, x, y - 16);
+      if (z.sublabel) {
+        ctx.font = '600 9.5px "Inter", "PingFang SC", sans-serif';
+        ctx.fillStyle = isLight
+          ? `rgba(15, 23, 42, ${0.18 * fade})`
+          : `rgba(148, 163, 184, ${0.22 * fade})`;
+        ctx.fillText(z.sublabel, x, y - 3);
       }
     }
     ctx.restore();
@@ -162,12 +175,13 @@ export class MetroCanvasRenderer {
     model: MetroSandboxModel,
     viewport: ViewportEngine,
     isLight: boolean,
-    isSchematic: boolean
+    isPoster: boolean
   ): void {
+    const zoom = viewport.getZoom();
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    for (const r of model.city.rivers) {
+    for (const r of model.region.rivers) {
       if (r.wgs.length < 2) continue;
       ctx.beginPath();
       r.wgs.forEach((coord, idx) => {
@@ -175,20 +189,20 @@ export class MetroCanvasRenderer {
         if (idx === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       });
-      const w = r.isMajor ? (isSchematic ? 16 : 9) : 4;
+      const w = r.isMajor ? (isPoster ? 11 : Math.max(4, (zoom - 7.5) * 1.9)) : 3;
       ctx.lineWidth = w;
-      ctx.strokeStyle = isSchematic
+      ctx.strokeStyle = isPoster
         ? isLight
-          ? 'rgba(56, 189, 248, 0.34)'
-          : 'rgba(14, 165, 233, 0.24)'
-        : 'rgba(56, 189, 248, 0.45)';
+          ? 'rgba(56, 189, 248, 0.32)'
+          : 'rgba(14, 165, 233, 0.25)'
+        : 'rgba(56, 189, 248, 0.36)';
       ctx.stroke();
 
-      if (r.isMajor && r.name) {
+      if (r.isMajor && r.name && zoom >= 9.6) {
         const mid = r.wgs[Math.floor(r.wgs.length / 2)];
         const [mx, my] = viewport.project(mid);
-        ctx.font = '600 11px "PingFang SC", "Microsoft YaHei", sans-serif';
-        ctx.fillStyle = isLight ? 'rgba(2, 132, 199, 0.78)' : 'rgba(125, 211, 252, 0.72)';
+        ctx.font = '600 10.5px "PingFang SC", "Microsoft YaHei", sans-serif';
+        ctx.fillStyle = isLight ? 'rgba(2, 132, 199, 0.72)' : 'rgba(125, 211, 252, 0.65)';
         ctx.fillText(r.name, mx + 6, my - 4);
       }
     }
@@ -202,14 +216,15 @@ export class MetroCanvasRenderer {
     isLight: boolean
   ): void {
     const mpp = viewport.metersPerPixel();
-    const radiusPx = 800 / Math.max(1, mpp);
+    const radiusMeters = viewport.getZoom() < 10.8 ? 2200 : 900;
+    const radiusPx = radiusMeters / Math.max(1, mpp);
     if (radiusPx < 4) return;
     ctx.save();
     for (const st of model.stations.values()) {
       const [x, y] = viewport.project(st.wgs);
       const grad = ctx.createRadialGradient(x, y, radiusPx * 0.15, x, y, radiusPx);
       if (isLight) {
-        grad.addColorStop(0, 'rgba(14, 165, 233, 0.15)');
+        grad.addColorStop(0, 'rgba(14, 165, 233, 0.14)');
         grad.addColorStop(1, 'rgba(14, 165, 233, 0.01)');
       } else {
         grad.addColorStop(0, 'rgba(56, 189, 248, 0.18)');
@@ -221,7 +236,7 @@ export class MetroCanvasRenderer {
       ctx.fill();
       ctx.lineWidth = 1;
       ctx.setLineDash([3, 4]);
-      ctx.strokeStyle = isLight ? 'rgba(2, 132, 199, 0.28)' : 'rgba(56, 189, 248, 0.28)';
+      ctx.strokeStyle = isLight ? 'rgba(2, 132, 199, 0.25)' : 'rgba(56, 189, 248, 0.25)';
       ctx.stroke();
     }
     ctx.restore();
@@ -233,7 +248,7 @@ export class MetroCanvasRenderer {
     viewport: ViewportEngine
   ): void {
     ctx.save();
-    for (const lm of model.city.landmarks) {
+    for (const lm of model.region.landmarks) {
       const [x, y] = viewport.project(lm.wgs);
       const color =
         lm.kind === 'hub'
@@ -244,7 +259,7 @@ export class MetroCanvasRenderer {
           ? '#10b981'
           : '#38bdf8';
 
-      const r = lm.kind === 'hub' ? 5.5 : 4;
+      const r = lm.kind === 'hub' ? 4.8 : 3.5;
       ctx.beginPath();
       ctx.arc(x, y, r + 4, 0, Math.PI * 2);
       ctx.fillStyle = `${color}28`;
@@ -270,10 +285,9 @@ export class MetroCanvasRenderer {
     ctx.save();
     ctx.font = '500 10.5px "PingFang SC", "Microsoft YaHei", sans-serif';
 
-    for (const lm of model.city.landmarks) {
-      if (zoom < 11.7 && lm.kind !== 'hub') continue;
-      // 避免与附近已命名的地铁站重复标注（如北京站、西直门）
-      const nearStation = stations.some((st) => distanceMeters(st.wgs, lm.wgs) < 420);
+    for (const lm of model.region.landmarks) {
+      if (zoom < 10.4 && lm.kind !== 'hub') continue;
+      const nearStation = stations.some((st) => distanceMeters(st.wgs, lm.wgs) < 1200);
       if (nearStation) continue;
 
       const [x, y] = viewport.project(lm.wgs);
@@ -288,7 +302,7 @@ export class MetroCanvasRenderer {
       placed.push(box);
 
       ctx.lineWidth = 3;
-      ctx.strokeStyle = isLight ? 'rgba(255,255,255,0.88)' : 'rgba(9,14,26,0.88)';
+      ctx.strokeStyle = isLight ? 'rgba(255,255,255,0.88)' : 'rgba(9,14,26,0.9)';
       ctx.strokeText(lm.name, lx, ly);
       ctx.fillStyle = isLight ? 'rgba(51,65,85,0.85)' : 'rgba(148,163,184,0.88)';
       ctx.fillText(lm.name, lx, ly);
@@ -319,14 +333,13 @@ export class MetroCanvasRenderer {
   ): Pt[] {
     const rawPts: Pt[] = [];
     const offsets: number[] = [];
-    const gap = lineWidth * 0.92;
+    const gap = lineWidth * 0.95;
 
     for (let i = 0; i < line.stationIds.length; i++) {
       const st = model.stations.get(line.stationIds[i]);
       if (!st) continue;
       rawPts.push(viewport.project(st.wgs));
 
-      // 计算当前站点附近共线偏移平均值
       let offSum = 0;
       let offCount = 0;
       if (i > 0) {
@@ -373,25 +386,39 @@ export class MetroCanvasRenderer {
       }
     };
 
-    // 霓虹外光晕（暗黑主题更有设计质感）
+    // 霓虹外光晕
     if (!isLight || isActive) {
       trace();
-      ctx.lineWidth = lineWidth + (isActive ? 8 : 5);
-      ctx.strokeStyle = isActive ? `${line.color}55` : `${line.color}28`;
+      ctx.lineWidth = lineWidth + (isActive ? 9 : line.tier === 'express' ? 6 : 4);
+      ctx.strokeStyle = isActive
+        ? `${line.color}60`
+        : line.tier === 'express'
+        ? `${line.color}36`
+        : `${line.color}24`;
       ctx.stroke();
     }
 
     // 外衬边
     trace();
     ctx.lineWidth = lineWidth + 2.4;
-    ctx.strokeStyle = isLight ? 'rgba(255,255,255,0.92)' : 'rgba(9,14,26,0.9)';
+    ctx.strokeStyle = isLight ? 'rgba(255,255,255,0.92)' : 'rgba(7,11,22,0.92)';
     ctx.stroke();
 
-    // 地铁核心色线
+    // 轨道核心色线
     trace();
     ctx.lineWidth = lineWidth;
     ctx.strokeStyle = line.color;
     ctx.stroke();
+
+    // 跨城/市域快线专属中轴虚线纹理，一眼区分市区地铁与跨城大动脉
+    if (line.tier === 'express') {
+      trace();
+      ctx.lineWidth = Math.max(1.2, lineWidth * 0.24);
+      ctx.setLineDash([7, 7]);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
 
     ctx.restore();
   }
@@ -416,7 +443,6 @@ export class MetroCanvasRenderer {
         : opts.hoverWgs;
 
     ctx.save();
-    // 磁吸换乘外环
     if (opts.snapStationId) {
       ctx.beginPath();
       ctx.arc(targetPx[0], targetPx[1], 16, 0, Math.PI * 2);
@@ -447,17 +473,16 @@ export class MetroCanvasRenderer {
         ctx.lineCap = 'round';
         ctx.setLineDash([8, 8]);
         ctx.strokeStyle = activeLine.color;
-        ctx.globalAlpha = 0.78;
+        ctx.globalAlpha = 0.82;
         ctx.stroke();
         ctx.globalAlpha = 1;
         ctx.setLineDash([]);
 
-        // 实时悬浮信息气泡（间距、是否过河、磁吸换乘）
         const segKm = distanceMeters(lastSt.wgs, targetWgs) / 1000;
-        const rivers = detectRiverCrossings(lastSt.wgs, targetWgs, model.city.rivers);
+        const rivers = detectRiverCrossings(lastSt.wgs, targetWgs, model.region.rivers);
         const snapSt = opts.snapStationId ? model.stations.get(opts.snapStationId) : null;
-        const parts = [`${segKm.toFixed(2)} km`];
-        if (rivers.length > 0) parts.push(`跨${rivers[0]} (造价×2.5)`);
+        const parts = [`${segKm.toFixed(1)} km`];
+        if (rivers.length > 0) parts.push(`跨${rivers[0]} (盾构加价)`);
         if (snapSt) {
           parts.push(
             activeLine.stationIds[0] === snapSt.id && activeLine.stationIds.length >= 3
@@ -465,27 +490,25 @@ export class MetroCanvasRenderer {
               : `换乘: ${snapSt.name}`
           );
         }
-        const label = parts.join(' · ');
         this.drawFloatingBadge(
           ctx,
           targetPx[0] + 16,
           targetPx[1] - 26,
-          label,
+          parts.join(' · '),
           rivers.length > 0 ? '#fbbf24' : '#38bdf8',
           isLight
         );
       }
     } else {
-      // 未选定起始站点时的落站提示
       ctx.beginPath();
-      ctx.arc(targetPx[0], targetPx[1], 7, 0, Math.PI * 2);
+      ctx.arc(targetPx[0], targetPx[1], 6.5, 0, Math.PI * 2);
       ctx.fillStyle = activeLine?.color ?? '#38bdf8';
-      ctx.globalAlpha = 0.75;
+      ctx.globalAlpha = 0.8;
       ctx.fill();
       ctx.globalAlpha = 1;
       const hint = opts.snapStationId
         ? `从换乘站「${model.stations.get(opts.snapStationId)?.name}」起步`
-        : `点击设置起点站（${model.suggestStationName(targetWgs)}）`;
+        : `点击设起点（${model.suggestStationName(targetWgs)}）`;
       this.drawFloatingBadge(ctx, targetPx[0] + 14, targetPx[1] - 24, hint, '#38bdf8', isLight);
     }
     ctx.restore();
@@ -502,16 +525,16 @@ export class MetroCanvasRenderer {
     ctx.font = '600 11.5px "PingFang SC", "Microsoft YaHei", sans-serif';
     const padX = 9;
     const w = ctx.measureText(text).width + padX * 2;
-    const h = 22;
-    ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.88)' : 'rgba(15, 23, 42, 0.92)';
+    const h = 23;
+    ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.9)' : 'rgba(9, 14, 26, 0.94)';
     ctx.beginPath();
-    ctx.roundRect(x, y, w, h, 6);
+    ctx.roundRect(x, y, w, h, 7);
     ctx.fill();
     ctx.lineWidth = 1;
     ctx.strokeStyle = accent;
     ctx.stroke();
     ctx.fillStyle = '#f8fafc';
-    ctx.fillText(text, x + padX, y + 15);
+    ctx.fillText(text, x + padX, y + 15.5);
   }
 
   private drawTrains(
@@ -530,27 +553,28 @@ export class MetroCanvasRenderer {
 
       const { pos, angle } = sampleAlongPolyline(path, train.progress);
       const drawAngle = train.direction > 0 ? angle : angle + Math.PI;
-      const len = Math.max(15, lineWidth * 2.8);
-      const wid = Math.max(6.5, lineWidth * 1.15);
+      const isExp = line.tier === 'express';
+      const len = Math.max(isExp ? 17 : 13, lineWidth * (isExp ? 3.2 : 2.6));
+      const wid = Math.max(6, lineWidth * (isExp ? 1.25 : 1.05));
 
       ctx.save();
       ctx.translate(pos[0], pos[1]);
       ctx.rotate(drawAngle);
 
-      // 车头微弱灯光锥
-      const beam = ctx.createLinearGradient(len / 2, 0, len / 2 + 12, 0);
-      beam.addColorStop(0, 'rgba(255, 250, 220, 0.48)');
+      // 车头灯光锥
+      const beam = ctx.createLinearGradient(len / 2, 0, len / 2 + 13, 0);
+      beam.addColorStop(0, isExp ? 'rgba(125, 211, 252, 0.6)' : 'rgba(255, 250, 220, 0.45)');
       beam.addColorStop(1, 'rgba(255, 250, 220, 0)');
       ctx.fillStyle = beam;
       ctx.beginPath();
-      ctx.moveTo(len / 2, -wid * 0.4);
-      ctx.lineTo(len / 2 + 12, -wid * 0.95);
-      ctx.lineTo(len / 2 + 12, wid * 0.95);
-      ctx.lineTo(len / 2, wid * 0.4);
+      ctx.moveTo(len / 2, -wid * 0.42);
+      ctx.lineTo(len / 2 + 13, -wid);
+      ctx.lineTo(len / 2 + 13, wid);
+      ctx.lineTo(len / 2, wid * 0.42);
       ctx.closePath();
       ctx.fill();
 
-      // 车身（带白色边框与线路色胶囊）
+      // 列车车体
       ctx.beginPath();
       ctx.roundRect(-len / 2, -wid / 2, len, wid, wid / 2);
       ctx.fillStyle = isLight ? '#0f172a' : '#f8fafc';
@@ -559,7 +583,6 @@ export class MetroCanvasRenderer {
       ctx.strokeStyle = line.color;
       ctx.stroke();
 
-      // 车窗/编组分割点
       ctx.fillStyle = line.color;
       ctx.beginPath();
       ctx.roundRect(-len * 0.34, -wid * 0.25, len * 0.68, wid * 0.5, 2);
@@ -578,6 +601,7 @@ export class MetroCanvasRenderer {
     zoomScale: number,
     isLight: boolean
   ): void {
+    const zoom = viewport.getZoom();
     ctx.save();
     for (const st of model.stations.values()) {
       const [x, y] = viewport.project(st.wgs);
@@ -586,12 +610,12 @@ export class MetroCanvasRenderer {
       const isSelected = model.selectedStationId === st.id;
       const isSnapTarget = opts.snapStationId === st.id;
 
-      const r = (isInterchange ? 7.4 : 5.2) * Math.max(0.85, zoomScale * 0.95);
+      const r = (isInterchange ? 6.8 : 4.5) * Math.max(0.75, zoomScale * 0.95);
 
       if (isSelected) {
         ctx.beginPath();
         ctx.arc(x, y, r + 6, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.26)';
         ctx.fill();
         ctx.lineWidth = 1.8;
         ctx.strokeStyle = '#38bdf8';
@@ -599,25 +623,23 @@ export class MetroCanvasRenderer {
       }
 
       if (isInterchange) {
-        // 换乘站：经典白底黑/色环大胶囊圆标
-        const pillW = r * 2 + Math.min(2, lines.length - 1) * 4;
+        const pillW = r * 2 + Math.min(2, lines.length - 1) * 3.8;
         ctx.beginPath();
         ctx.roundRect(x - pillW / 2 - 2, y - r - 2, pillW + 4, r * 2 + 4, r + 2);
         ctx.fillStyle = '#ffffff';
         ctx.fill();
-        ctx.lineWidth = 2.4;
-        ctx.strokeStyle = isSnapTarget ? '#38bdf8' : isLight ? '#0f172a' : '#1e293b';
+        ctx.lineWidth = 2.2;
+        ctx.strokeStyle = isSnapTarget ? '#38bdf8' : '#0f172a';
         ctx.stroke();
 
-        // 换乘色点
-        const dotSpan = Math.min(10, (lines.length - 1) * 5.5);
+        const dotSpan = Math.min(9.5, (lines.length - 1) * 5);
         lines.slice(0, 4).forEach((ln, idx) => {
           const dx =
             lines.length === 1
               ? 0
               : -dotSpan / 2 + (idx * dotSpan) / (Math.min(4, lines.length) - 1);
           ctx.beginPath();
-          ctx.arc(x + dx, y, 2.5, 0, Math.PI * 2);
+          ctx.arc(x + dx, y, 2.3, 0, Math.PI * 2);
           ctx.fillStyle = ln.color;
           ctx.fill();
         });
@@ -625,15 +647,14 @@ export class MetroCanvasRenderer {
         const lineColor = lines[0]?.color ?? '#94a3b8';
         ctx.beginPath();
         ctx.arc(x, y, r, 0, Math.PI * 2);
-        ctx.fillStyle = isLight ? '#ffffff' : '#0f172a';
+        ctx.fillStyle = isLight ? '#ffffff' : '#090e1a';
         ctx.fill();
-        ctx.lineWidth = 2.4;
+        ctx.lineWidth = 2.2;
         ctx.strokeStyle = isSnapTarget ? '#38bdf8' : lineColor;
         ctx.stroke();
       }
 
-      // Mini Metro 风格轻量候车小乘客图形（仅放大到一定层级且开启显示时绘制）
-      if (opts.showPassengers && viewport.getZoom() >= 11.4 && st.passengers.length > 0) {
+      if (opts.showPassengers && zoom >= 10.6 && st.passengers.length > 0) {
         this.drawWaitingTokens(ctx, x, y, r, st, isLight);
       }
     }
@@ -649,16 +670,16 @@ export class MetroCanvasRenderer {
     isLight: boolean
   ): void {
     const tokens = st.passengers.slice(0, 6);
-    const startX = cx + stationR + 5;
-    const startY = cy - stationR - 5;
+    const startX = cx + stationR + 4.5;
+    const startY = cy - stationR - 4.5;
     ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.72)' : 'rgba(226, 232, 240, 0.85)';
 
     tokens.forEach((shape, idx) => {
       const col = idx % 3;
       const row = Math.floor(idx / 3);
-      const px = startX + col * 6.5;
-      const py = startY - row * 6.5;
-      const s = 2.3;
+      const px = startX + col * 6;
+      const py = startY - row * 6;
+      const s = 2.1;
       ctx.beginPath();
       if (shape === 'circle') {
         ctx.arc(px, py, s, 0, Math.PI * 2);
@@ -691,49 +712,51 @@ export class MetroCanvasRenderer {
     const zoom = viewport.getZoom();
     const stations = Array.from(model.stations.values());
 
-    // 换乘站、选中站、大枢纽优先标注，确保永远不被普通站挡住
     stations.sort((a, b) => {
       const aScore =
         (model.selectedStationId === a.id ? 100 : 0) +
-        model.getLinesForStation(a.id).length * 10 +
-        (a.isMajorHub ? 5 : 0);
+        model.getLinesForStation(a.id).length * 12 +
+        (a.isMajorHub ? 8 : 0);
       const bScore =
         (model.selectedStationId === b.id ? 100 : 0) +
-        model.getLinesForStation(b.id).length * 10 +
-        (b.isMajorHub ? 5 : 0);
+        model.getLinesForStation(b.id).length * 12 +
+        (b.isMajorHub ? 8 : 0);
       return bScore - aScore;
     });
 
     ctx.save();
-    const fontSize = Math.round(10.5 + zoomScale * 1.2);
+    const fontSize = Math.round(10 + zoomScale * 1.4);
     ctx.font = `600 ${fontSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
 
     for (const st of stations) {
       const lines = model.getLinesForStation(st.id);
-      const isImportant =
-        lines.length >= 2 || st.isMajorHub || model.selectedStationId === st.id;
-      if (zoom < 11.4 && !isImportant) continue;
+      const isInterchange = lines.length >= 2;
+      const isImportant = isInterchange || st.isMajorHub || model.selectedStationId === st.id;
+      const onExpress = lines.some((l) => l.tier === 'express');
+
+      // 小比例尺全览时只标出换乘站、重要枢纽和快线大站，避免拥挤
+      if (zoom < 9.9 && !isImportant && !onExpress) continue;
 
       const [sx, sy] = viewport.project(st.wgs);
       const textW = ctx.measureText(st.name).width;
       const textH = fontSize + 4;
-      const lx = sx + 10;
+      const lx = sx + 9;
       const ly = sy + 4;
       const box: LabelBox = {
-        x1: lx - 3,
-        y1: ly - textH + 2,
-        x2: lx + textW + 4,
-        y2: ly + 4,
+        x1: lx - 5,
+        y1: ly - textH,
+        x2: lx + textW + 8,
+        y2: ly + 6,
       };
 
       const collides = placed.some(
         (b) => !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2)
       );
-      if (collides && !isImportant) continue;
+      if (collides && model.selectedStationId !== st.id) continue;
       placed.push(box);
 
       ctx.lineWidth = 3.5;
-      ctx.strokeStyle = isLight ? 'rgba(255,255,255,0.92)' : 'rgba(9,14,26,0.92)';
+      ctx.strokeStyle = isLight ? 'rgba(255,255,255,0.92)' : 'rgba(7,11,22,0.94)';
       ctx.strokeText(st.name, lx, ly);
       ctx.fillStyle = isImportant
         ? isLight
@@ -747,7 +770,7 @@ export class MetroCanvasRenderer {
     ctx.restore();
   }
 
-  /** 一键导出高分辨率地铁线网图 PNG（带城市标题与图例条） */
+  /** 一键导出高分辨率都市圈轨网规划海报 PNG */
   public exportPngPoster(
     model: MetroSandboxModel,
     viewport: ViewportEngine,
@@ -762,55 +785,56 @@ export class MetroCanvasRenderer {
     const ctx = off.getContext('2d')!;
     ctx.scale(scale, scale);
 
-    // 使用干净的纯享背景重绘到离线海报画布
     const isLight = viewport.isLightBackground();
-    this.drawSchematicBackground(ctx, w, h, isLight);
+    ctx.fillStyle = isLight ? '#f4f6fa' : '#070c17';
+    ctx.fillRect(0, 0, w, h);
+
+    this.drawCityZoneBadges(ctx, model, viewport, isLight);
     this.drawRivers(ctx, model, viewport, isLight, true);
 
     const edgeLines = this.collectSharedEdges(model.lines);
-    const zoomScale = Math.max(0.75, Math.min(1.4, (viewport.getZoom() - 9) * 0.24));
-    const lineWidth = Math.max(5, 6.5 * zoomScale);
+    const zoomScale = Math.max(0.68, Math.min(1.35, (viewport.getZoom() - 7.8) * 0.22));
+    const baseLineWidth = Math.max(4.5, 6.2 * zoomScale);
 
     for (const line of model.lines) {
       if (!line.visible || line.stationIds.length < 2) continue;
-      const pts = this.computeOffsetPtsForLine(line, model, viewport, edgeLines, lineWidth);
+      const lw = line.tier === 'express' ? baseLineWidth * 1.18 : baseLineWidth * 0.92;
+      const pts = this.computeOffsetPtsForLine(line, model, viewport, edgeLines, baseLineWidth);
       const sampled = sampleLinePath(pts, model.lineGeometryMode, line.isLoop);
-      this.drawMetroTrack(ctx, sampled, line, lineWidth, isLight, false);
+      this.drawMetroTrack(ctx, sampled, line, lw, isLight, false);
     }
 
     this.drawStations(ctx, model, viewport, { ...opts, showPassengers: false }, zoomScale, isLight);
     this.drawStationLabels(ctx, model, viewport, zoomScale, isLight);
 
-    // 海报角标与图例
     const metrics = model.computeMetrics();
-    ctx.fillStyle = isLight ? 'rgba(255,255,255,0.92)' : 'rgba(15,23,42,0.88)';
+    ctx.fillStyle = isLight ? 'rgba(255,255,255,0.92)' : 'rgba(15,23,42,0.9)';
     ctx.beginPath();
-    ctx.roundRect(24, 24, 340, 68, 12);
+    ctx.roundRect(24, 24, 380, 72, 14);
     ctx.fill();
     ctx.fillStyle = isLight ? '#0f172a' : '#f8fafc';
     ctx.font = '700 18px "PingFang SC", "Microsoft YaHei", sans-serif';
-    ctx.fillText(`${model.city.name} · 轨道交通线网图`, 40, 52);
+    ctx.fillText(`${model.region.name}`, 40, 52);
     ctx.font = '500 12px "PingFang SC", "Microsoft YaHei", sans-serif';
     ctx.fillStyle = isLight ? '#475569' : '#94a3b8';
     ctx.fillText(
-      `${model.lines.length} 条线路 · ${metrics.stationCount} 站 · ${metrics.totalLengthKm} km`,
+      `${model.lines.length} 条线路（快线 ${metrics.expressLineCount}）· ${metrics.stationCount} 站 · ${metrics.totalLengthKm} km`,
       40,
-      74
+      76
     );
 
-    // 底部线路图例
     let lx = 24;
     const ly = h - 46;
-    for (const line of model.lines.slice(0, 10)) {
+    for (const line of model.lines.slice(0, 9)) {
       if (!line.visible) continue;
       ctx.fillStyle = line.color;
       ctx.beginPath();
       ctx.roundRect(lx, ly, 16, 16, 4);
       ctx.fill();
       ctx.fillStyle = isLight ? '#0f172a' : '#f8fafc';
-      ctx.font = '600 12px "PingFang SC", "Microsoft YaHei", sans-serif';
-      ctx.fillText(line.name, lx + 22, ly + 13);
-      lx += ctx.measureText(line.name).width + 42;
+      ctx.font = '600 11.5px "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.fillText(line.name, lx + 21, ly + 12.5);
+      lx += ctx.measureText(line.name).width + 38;
     }
 
     return off.toDataURL('image/png');

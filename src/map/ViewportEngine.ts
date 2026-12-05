@@ -88,7 +88,7 @@ export class ViewportEngine {
       view: new View({
         center: initialCoord,
         zoom: this.zoom,
-        minZoom: 10,
+        minZoom: 7,
         maxZoom: 18,
       }),
     });
@@ -126,15 +126,7 @@ export class ViewportEngine {
   }
 
   public isLightBackground(): boolean {
-    return (
-      this.currentStyle === 'amap-light' ||
-      this.currentStyle === 'osm-light' ||
-      this.currentStyle === 'schematic-light'
-    );
-  }
-
-  public isSchematic(): boolean {
-    return this.currentStyle.startsWith('schematic-');
+    return this.currentStyle === 'amap-light' || this.currentStyle === 'osm-light';
   }
 
   public setStyle(style: BasemapStyle): void {
@@ -156,7 +148,6 @@ export class ViewportEngine {
     if (this.currentStyle === 'arcgis-dark') {
       this.arcgisDarkRefLayer.setVisible(show);
     }
-    // 高德瓦片 style=7 不含过多小商业 POI（仅路网地名），style=8 含路网地名
     if (this.isGcjStyle()) {
       this.amapLayer.setSource(
         new XYZ({
@@ -175,16 +166,19 @@ export class ViewportEngine {
   }
 
   private applyStyleVisibility(): void {
-    const isSchem = this.isSchematic();
-    this.olEl.style.opacity = isSchem ? '0' : '1';
-
-    this.amapLayer.setVisible(this.currentStyle === 'amap-dark' || this.currentStyle === 'amap-light');
+    this.amapLayer.setVisible(
+      this.currentStyle === 'amap-dark' || this.currentStyle === 'amap-light'
+    );
     this.arcgisDarkBaseLayer.setVisible(this.currentStyle === 'arcgis-dark');
-    this.arcgisDarkRefLayer.setVisible(this.currentStyle === 'arcgis-dark' && this.showRefLabels);
-    this.osmLayer.setVisible(this.currentStyle === 'osm-dark' || this.currentStyle === 'osm-light');
+    this.arcgisDarkRefLayer.setVisible(
+      this.currentStyle === 'arcgis-dark' && this.showRefLabels
+    );
+    this.osmLayer.setVisible(
+      this.currentStyle === 'osm-dark' || this.currentStyle === 'osm-light'
+    );
 
-    // 通过 CSS 滤镜将标准高德/OSM 底图渲染为暗黑极简沙盘底图（不影响前景 Canvas 线路）
-    const useDarkFilter = this.currentStyle === 'amap-dark' || this.currentStyle === 'osm-dark';
+    const useDarkFilter =
+      this.currentStyle === 'amap-dark' || this.currentStyle === 'osm-dark';
     this.host.classList.toggle('basemap-dark-filter', useDarkFilter);
     this.olMap.updateSize();
   }
@@ -198,9 +192,18 @@ export class ViewportEngine {
     this.onChange();
   }
 
+  public flyTo(centerWgs: [number, number], zoom: number): void {
+    const view = this.olMap.getView();
+    view.animate({
+      center: this.wgsToMapCoord(centerWgs),
+      zoom,
+      duration: 420,
+    });
+  }
+
   public zoomBy(delta: number): void {
     const view = this.olMap.getView();
-    const next = Math.max(10, Math.min(18, (view.getZoom() ?? this.zoom) + delta));
+    const next = Math.max(7, Math.min(18, (view.getZoom() ?? this.zoom) + delta));
     view.animate({ zoom: next, duration: 160 });
   }
 

@@ -1,25 +1,26 @@
 import { detectRiverCrossings, distanceMeters } from '../geo/coord';
 import type {
-  CityDataset,
   LineGeometryMode,
+  LineTier,
   MetroLine,
   NetworkMetrics,
+  RegionDataset,
   SavedSandboxState,
   Station,
   TrainState,
 } from '../types';
 
 export const LINE_PALETTE = [
-  '#ef4444', // 1红
-  '#f59e0b', // 2黄
-  '#0ea5e9', // 3蓝
-  '#10b981', // 4绿
-  '#f97316', // 5橙
-  '#a855f7', // 6紫
-  '#ec4899', // 7粉
-  '#14b8a6', // 8青
-  '#6366f1', // 9靛
-  '#84cc16', // 10酸橙
+  '#06b6d4', // 青蓝（快线）
+  '#ef4444', // 经典红
+  '#f59e0b', // 琥珀黄
+  '#a855f7', // 紫罗兰
+  '#10b981', // 翡翠绿
+  '#ec4899', // 霓虹粉
+  '#38bdf8', // 天空蓝
+  '#f97316', // 活力橙
+  '#84cc16', // 青柠绿
+  '#6366f1', // 靛蓝
 ];
 
 const PASSENGER_SHAPES: ('circle' | 'triangle' | 'square' | 'diamond')[] = [
@@ -36,13 +37,13 @@ function nextId(prefix: string): string {
 }
 
 export class MetroSandboxModel {
-  public city: CityDataset;
+  public region: RegionDataset;
   public stations: Map<string, Station> = new Map();
   public lines: MetroLine[] = [];
   public trains: TrainState[] = [];
   public activeLineId: string | null = null;
   public selectedStationId: string | null = null;
-  public lineGeometryMode: LineGeometryMode = 'octilinear';
+  public lineGeometryMode: LineGeometryMode = 'bezier';
   public simSpeed = 1;
   public isPaused = false;
 
@@ -50,12 +51,12 @@ export class MetroSandboxModel {
   private redoStack: string[] = [];
   private spawnTimer = 0;
 
-  constructor(city: CityDataset) {
-    this.city = city;
+  constructor(region: RegionDataset) {
+    this.region = region;
   }
 
-  public setCity(city: CityDataset, loadPreset: boolean): void {
-    this.city = city;
+  public setRegion(region: RegionDataset, loadPreset: boolean): void {
+    this.region = region;
     this.stations.clear();
     this.lines = [];
     this.trains = [];
@@ -99,36 +100,73 @@ export class MetroSandboxModel {
     return true;
   }
 
-  public createNewLine(customName?: string, customColor?: string): MetroLine {
+  public createNewLine(
+    customName?: string,
+    customColor?: string,
+    tier: LineTier = 'express'
+  ): MetroLine {
     this.snapshotUndo();
     const usedNames = new Set(this.lines.map((l) => l.name));
     const usedColors = new Set(this.lines.map((l) => l.color));
-    let num = 1;
-    while (
-      Array.from(usedNames).some(
-        (n) => n === `${num}号线` || n.startsWith(`${num}号线(`)
-      )
-    ) {
-      num++;
+
+    let name = customName?.trim() || '';
+    if (!name) {
+      let num = 1;
+      if (tier === 'express') {
+        while (
+          Array.from(usedNames).some(
+            (n) => n === `跨城S${num}` || n.includes(`S${num}`)
+          )
+        ) {
+          num++;
+        }
+        name = `跨城S${num}`;
+      } else {
+        while (
+          Array.from(usedNames).some(
+            (n) => n === `${num}号线` || n.startsWith(`${num}号线(`)
+          )
+        ) {
+          num++;
+        }
+        name = `${num}号线`;
+      }
     }
-    const name = customName || `${num}号线`;
+
     const color =
       customColor ||
       LINE_PALETTE.find((c) => !usedColors.has(c)) ||
       LINE_PALETTE[this.lines.length % LINE_PALETTE.length];
+
     const line: MetroLine = {
       id: nextId('line'),
       name,
       color,
+      tier,
       stationIds: [],
       isLoop: false,
-      trainCount: 2,
-      speedKmh: 48,
+      trainCount: tier === 'express' ? 3 : 2,
+      speedKmh: tier === 'express' ? 130 : 58,
       visible: true,
     };
     this.lines.push(line);
     this.activeLineId = line.id;
     return line;
+  }
+
+  public toggleLineTier(lineId: string): void {
+    const line = this.lines.find((l) => l.id === lineId);
+    if (!line) return;
+    this.snapshotUndo();
+    line.tier = line.tier === 'express' ? 'metro' : 'express';
+    line.speedKmh = line.tier === 'express' ? 130 : 58;
+  }
+
+  public renameLine(lineId: string, name: string): void {
+    const line = this.lines.find((l) => l.id === lineId);
+    if (!line || !name.trim()) return;
+    this.snapshotUndo();
+    line.name = name.trim();
   }
 
   public getActiveLine(): MetroLine | null {
@@ -137,13 +175,13 @@ export class MetroSandboxModel {
   }
 
   public ensureActiveLine(): MetroLine {
-    return this.getActiveLine() ?? this.createNewLine();
+    return this.getActiveLine() ?? this.createNewLine(undefined, undefined, 'express');
   }
 
   public suggestStationName(wgs: [number, number]): string {
     let bestName = '';
-    let bestDist = 1100; // 1.1km 内自动借用真实地标名
-    for (const lm of this.city.landmarks) {
+    let bestDist = 4200; // 都市圈小比例尺下扩大地标命名吸附半径至 4.2km
+    for (const lm of this.region.landmarks) {
       const d = distanceMeters(wgs, lm.wgs);
       if (d < bestDist) {
         bestDist = d;
@@ -159,11 +197,22 @@ export class MetroSandboxModel {
       while (existingNames.has(`${bestName}${k}站`)) k++;
       return `${bestName}${k}站`;
     }
+
+    // 借用最近的城市片区名生成自然站名
+    let nearestZone = '';
+    let nearestZoneDist = Infinity;
+    for (const z of this.region.cityZones) {
+      const d = distanceMeters(wgs, z.wgs);
+      if (d < nearestZoneDist) {
+        nearestZoneDist = d;
+        nearestZone = z.name.split(' ')[0];
+      }
+    }
     const num = this.stations.size + 1;
-    const prefixes = ['新街', '海河路', '人民广场', '文化路', '和平里', '中山门', '兴安路', '复兴门', '迎宾道', '滨河路'];
-    const base = prefixes[num % prefixes.length];
-    if (!existingNames.has(base)) return base;
-    return `新站 ${num}`;
+    const suffixes = ['新城', '东站', '西站', '科学城', '南站', '枢纽', '北站', '商务区'];
+    const candidate = `${nearestZone || '城际'}${suffixes[num % suffixes.length]}`;
+    if (!existingNames.has(candidate)) return candidate;
+    return `${nearestZone || '新'}站 ${num}`;
   }
 
   public addOrSnapStationToActiveLine(
@@ -178,8 +227,8 @@ export class MetroSandboxModel {
       station = this.stations.get(snapStationId)!;
     } else {
       const name = this.suggestStationName(wgs);
-      const isMajorHub = this.city.landmarks.some(
-        (lm) => lm.kind === 'hub' && distanceMeters(lm.wgs, wgs) < 800
+      const isMajorHub = this.region.landmarks.some(
+        (lm) => lm.kind === 'hub' && distanceMeters(lm.wgs, wgs) < 2000
       );
       station = {
         id: nextId('st'),
@@ -194,11 +243,9 @@ export class MetroSandboxModel {
     let closedLoop = false;
     const lastId = line.stationIds[line.stationIds.length - 1];
     if (lastId === station.id) {
-      // 点击同一终点不做重复追加
       return { station, line, closedLoop: false };
     }
     if (line.stationIds.length >= 3 && line.stationIds[0] === station.id) {
-      // 首尾闭合形成环线！
       line.stationIds.push(station.id);
       line.isLoop = true;
       closedLoop = true;
@@ -305,8 +352,8 @@ export class MetroSandboxModel {
         progress: (i + 0.15) / Math.max(1, count),
         direction: i % 2 === 0 ? 1 : -1,
         dwellRemaining: 0,
-        load: Math.floor(Math.random() * 12),
-        capacity: 36,
+        load: Math.floor(Math.random() * 16),
+        capacity: line.tier === 'express' ? 48 : 36,
       });
     }
   }
@@ -334,17 +381,16 @@ export class MetroSandboxModel {
     this.activeLineId = null;
     this.selectedStationId = null;
 
-    // 根据名字+近距离合并换乘站（如天津1/2号线在西南角换乘、1/3号线在营口道换乘）
     const stationPool: Station[] = [];
     const findOrCreate = (name: string, wgs: [number, number]): Station => {
       const clean = name.replace(/站$/, '').trim();
       for (const s of stationPool) {
-        if (s.name === clean || distanceMeters(s.wgs, wgs) < 320) {
+        if (s.name === clean || distanceMeters(s.wgs, wgs) < 850) {
           return s;
         }
       }
-      const isMajorHub = this.city.landmarks.some(
-        (lm) => lm.kind === 'hub' && distanceMeters(lm.wgs, wgs) < 750
+      const isMajorHub = this.region.landmarks.some(
+        (lm) => lm.kind === 'hub' && distanceMeters(lm.wgs, wgs) < 1800
       );
       const st: Station = {
         id: nextId('st'),
@@ -358,8 +404,8 @@ export class MetroSandboxModel {
       return st;
     };
 
-    for (let i = 0; i < this.city.presetLines.length; i++) {
-      const pl = this.city.presetLines[i];
+    for (let i = 0; i < this.region.presetLines.length; i++) {
+      const pl = this.region.presetLines[i];
       const stIds: string[] = [];
       for (const ps of pl.stations) {
         const st = findOrCreate(ps.name, ps.wgs);
@@ -372,10 +418,11 @@ export class MetroSandboxModel {
         id: nextId('line'),
         name: pl.name,
         color: pl.color || LINE_PALETTE[i % LINE_PALETTE.length],
+        tier: pl.tier,
         stationIds: stIds,
         isLoop,
-        trainCount: Math.min(4, Math.max(2, Math.floor(stIds.length / 5))),
-        speedKmh: 50,
+        trainCount: pl.tier === 'express' ? 3 : 2,
+        speedKmh: pl.tier === 'express' ? 130 : 58,
         visible: true,
       };
       this.lines.push(line);
@@ -387,8 +434,8 @@ export class MetroSandboxModel {
     wgs: [number, number]
   ): ('circle' | 'triangle' | 'square' | 'diamond')[] {
     let nearWeight = 1;
-    for (const lm of this.city.landmarks) {
-      if (distanceMeters(wgs, lm.wgs) < 900) {
+    for (const lm of this.region.landmarks) {
+      if (distanceMeters(wgs, lm.wgs) < 2200) {
         nearWeight += Math.round(lm.weight / 35);
       }
     }
@@ -404,7 +451,6 @@ export class MetroSandboxModel {
     if (this.isPaused) return;
     const dt = Math.min(0.1, dtSec) * this.simSpeed;
 
-    // 1. 列车沿轨运行与停站换乘动画
     const lineMap = new Map(this.lines.map((l) => [l.id, l]));
     for (const train of this.trains) {
       const line = lineMap.get(train.lineId);
@@ -415,9 +461,10 @@ export class MetroSandboxModel {
         continue;
       }
 
-      const lineLenKm = Math.max(2, this.computeLineLengthKm(line));
-      // 模拟加速后的观赏速度：约 140 米/秒 * simSpeed 的体感节奏，让长线也能直观看到跑车
-      const speedNormPerSec = (line.speedKmh / 3.6) * 0.008 / lineLenKm;
+      const lineLenKm = Math.max(5, this.computeLineLengthKm(line));
+      // 适配都市圈长距离跨城线路的观赏速率（快线视觉速度明显快于市区普线）
+      const visualScale = line.tier === 'express' ? 0.014 : 0.011;
+      const speedNormPerSec = Math.min(0.14, ((line.speedKmh / 3.6) * visualScale) / Math.pow(lineLenKm, 0.72));
       const prevProg = train.progress;
       let nextProg = prevProg + train.direction * speedNormPerSec * dt;
 
@@ -428,28 +475,24 @@ export class MetroSandboxModel {
         if (nextProg >= 1) {
           nextProg = 1;
           train.direction = -1;
-          train.dwellRemaining = 0.65;
+          train.dwellRemaining = 0.55;
         } else if (nextProg <= 0) {
           nextProg = 0;
           train.direction = 1;
-          train.dwellRemaining = 0.65;
+          train.dwellRemaining = 0.55;
         }
       }
 
-      // 检测经过中间站点的停靠与上下客
       const segCount = line.stationIds.length - 1;
       const prevSeg = Math.floor(prevProg * segCount);
       const nextSeg = Math.floor(nextProg * segCount);
       if (prevSeg !== nextSeg && segCount > 1) {
         const passedIdx =
-          train.direction > 0
-            ? Math.min(segCount, nextSeg)
-            : Math.max(0, prevSeg);
+          train.direction > 0 ? Math.min(segCount, nextSeg) : Math.max(0, prevSeg);
         const stId = line.stationIds[passedIdx];
         const st = stId ? this.stations.get(stId) : undefined;
         if (st) {
-          train.dwellRemaining = 0.35;
-          // 下客 + 上客视觉联动
+          train.dwellRemaining = 0.28;
           const drop = Math.min(train.load, Math.floor(Math.random() * 4));
           train.load -= drop;
           const board = Math.min(st.passengers.length, Math.max(0, train.capacity - train.load));
@@ -462,13 +505,12 @@ export class MetroSandboxModel {
       train.progress = nextProg;
     }
 
-    // 2. 站台客流轻量生成
     this.spawnTimer += dt;
     if (this.spawnTimer >= 1.4) {
       this.spawnTimer = 0;
       for (const st of this.stations.values()) {
-        const cap = st.isMajorHub ? 10 : 7;
-        if (st.passengers.length < cap && Math.random() < (st.isMajorHub ? 0.55 : 0.3)) {
+        const cap = st.isMajorHub ? 10 : 6;
+        if (st.passengers.length < cap && Math.random() < (st.isMajorHub ? 0.52 : 0.28)) {
           st.passengers.push(
             PASSENGER_SHAPES[Math.floor(Math.random() * PASSENGER_SHAPES.length)]
           );
@@ -490,9 +532,13 @@ export class MetroSandboxModel {
   public computeMetrics(): NetworkMetrics {
     let totalLengthKm = 0;
     let riverCrossings = 0;
+    let expressLineCount = 0;
+    let lineBaseCostBillion = 0;
     const stationLineCount = new Map<string, number>();
 
     for (const line of this.lines) {
+      if (line.tier === 'express') expressLineCount++;
+      const perKmCost = line.tier === 'express' ? 5.8 : 7.5; // 跨城高架/郊区比例更高
       const seenOnLine = new Set<string>();
       for (let i = 0; i < line.stationIds.length; i++) {
         const sid = line.stationIds[i];
@@ -504,8 +550,10 @@ export class MetroSandboxModel {
           const a = this.stations.get(line.stationIds[i]);
           const b = this.stations.get(line.stationIds[i + 1]);
           if (a && b) {
-            totalLengthKm += distanceMeters(a.wgs, b.wgs) / 1000;
-            riverCrossings += detectRiverCrossings(a.wgs, b.wgs, this.city.rivers).length;
+            const segKm = distanceMeters(a.wgs, b.wgs) / 1000;
+            totalLengthKm += segKm;
+            lineBaseCostBillion += segKm * perKmCost;
+            riverCrossings += detectRiverCrossings(a.wgs, b.wgs, this.region.rivers).length;
           }
         }
       }
@@ -517,44 +565,43 @@ export class MetroSandboxModel {
     }
 
     const stationCount = this.stations.size;
-    // 估算造价（亿元）：基础线网 7.5 亿/km + 单站 3.2 亿 + 过河盾构附加 11 亿/次
     const estimatedCostBillion =
-      totalLengthKm * 7.5 + stationCount * 3.2 + riverCrossings * 11;
+      lineBaseCostBillion + stationCount * 3.0 + riverCrossings * 14;
 
-    // 计算 800m 步行覆盖的城市热力点位
+    // 都市圈热点覆盖率（2.5km 枢纽辐射圈，兼顾市域快线大站距与地铁）
     const allStations = Array.from(this.stations.values());
     let coveredLandmarks = 0;
     let coveredWeight = 0;
-    for (const lm of this.city.landmarks) {
+    for (const lm of this.region.landmarks) {
       let minD = Infinity;
       for (const st of allStations) {
         const d = distanceMeters(lm.wgs, st.wgs);
         if (d < minD) minD = d;
       }
-      if (minD <= 850) {
+      if (minD <= 2500) {
         coveredLandmarks++;
         coveredWeight += lm.weight;
       }
     }
-    const totalLandmarks = this.city.landmarks.length;
+    const totalLandmarks = this.region.landmarks.length;
     const coveragePct =
       totalLandmarks > 0 ? Math.round((coveredLandmarks / totalLandmarks) * 100) : 0;
 
-    // 轻量估算日客流（万人次/日）：结合覆盖热力权重 + 换乘网络乘数 + 配车运力
-    const networkSynergy = 1 + Math.min(0.85, interchangeCount * 0.08);
+    const networkSynergy = 1 + Math.min(0.9, interchangeCount * 0.07 + expressLineCount * 0.05);
     const activeTrains = this.trains.length;
     const estimatedDailyRidershipWan =
       stationCount < 2
         ? 0
         : Number(
             (
-              (coveredWeight * 0.19 + totalLengthKm * 1.15 + activeTrains * 1.4) *
+              (coveredWeight * 0.22 + totalLengthKm * 0.65 + activeTrains * 1.8) *
               networkSynergy
             ).toFixed(1)
           );
 
     return {
       totalLengthKm: Number(totalLengthKm.toFixed(1)),
+      expressLineCount,
       stationCount,
       interchangeCount,
       riverCrossings,
@@ -568,8 +615,8 @@ export class MetroSandboxModel {
 
   public exportState(): SavedSandboxState {
     return {
-      version: 1,
-      cityId: this.city.id,
+      version: 2,
+      regionId: this.region.id,
       lineGeometryMode: this.lineGeometryMode,
       stations: Array.from(this.stations.values()).map((s) => ({
         ...s,
@@ -596,6 +643,7 @@ export class MetroSandboxModel {
             kind: 'metro_line',
             id: line.id,
             name: line.name,
+            tier: line.tier,
             color: line.color,
             isLoop: line.isLoop,
             lengthKm: Number(this.computeLineLengthKm(line).toFixed(2)),
@@ -620,7 +668,7 @@ export class MetroSandboxModel {
     }
     return {
       type: 'FeatureCollection',
-      city: this.city.name,
+      region: this.region.name,
       exportedAt: new Date().toISOString(),
       features,
     };
@@ -638,9 +686,10 @@ export class MetroSandboxModel {
     }
     this.lines = data.lines.map((l) => ({
       ...l,
+      tier: l.tier ?? 'metro',
       stationIds: [...l.stationIds],
     }));
-    this.lineGeometryMode = data.lineGeometryMode ?? 'octilinear';
+    this.lineGeometryMode = data.lineGeometryMode ?? 'bezier';
     this.trains = [];
     for (const l of this.lines) {
       this.syncTrainsForLine(l);

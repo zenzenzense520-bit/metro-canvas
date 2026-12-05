@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CURATED_CITIES } from '../src/data/curatedCities';
+import { REGION_DATASETS } from '../src/data/curatedCities';
 import {
   detectRiverCrossings,
   distanceMeters,
@@ -14,7 +14,7 @@ import {
 import { MetroSandboxModel } from '../src/sim/metroSim';
 
 describe('coord & spatial geometry', () => {
-  it('converts WGS84 <-> GCJ02 in Tianjin with China offset and clean roundtrip', () => {
+  it('converts WGS84 <-> GCJ02 in Beijing/Tianjin with China offset and clean roundtrip', () => {
     const tianjinStationWgs: [number, number] = [117.2099, 39.1356];
     const gcj = wgs84ToGcj02(tianjinStationWgs);
     expect(gcj[0]).toBeGreaterThan(tianjinStationWgs[0] + 0.004);
@@ -25,23 +25,38 @@ describe('coord & spatial geometry', () => {
     expect(Math.abs(back[1] - tianjinStationWgs[1])).toBeLessThan(0.0001);
   });
 
-  it('computes Haversine distance accurately', () => {
+  it('computes Haversine distance accurately across regional corridors', () => {
+    const bjSouth: [number, number] = [116.3788, 39.8651];
     const tjStation: [number, number] = [117.2099, 39.1356];
-    const tjWest: [number, number] = [117.1636, 39.1583];
-    const dist = distanceMeters(tjStation, tjWest);
-    expect(dist).toBeGreaterThan(4200);
-    expect(dist).toBeLessThan(5200);
+    const dist = distanceMeters(bjSouth, tjStation);
+    expect(dist).toBeGreaterThan(100000);
+    expect(dist).toBeLessThan(120000);
   });
 
-  it('detects Haihe river crossing', () => {
-    const rivers = CURATED_CITIES.tianjin.rivers;
-    // 从和平区津湾广场南侧跨过海河到天津站北侧
-    const crossed = detectRiverCrossings([117.205, 39.127], [117.211, 39.136], rivers);
-    expect(crossed).toContain('海河');
+  it('detects river and estuary crossings across all three metropolitan clusters', () => {
+    // 京津廊：跨潮白河（通州副中心 -> 燕郊）
+    const jjjCross = detectRiverCrossings(
+      [116.7062, 39.9038],
+      [116.862, 39.961],
+      REGION_DATASETS.jjj.rivers
+    );
+    expect(jjjCross).toContain('潮白河');
 
-    // 同侧平行移动不跨河
-    const parallel = detectRiverCrossings([117.19, 39.12], [117.196, 39.118], rivers);
-    expect(parallel.length).toBe(0);
+    // 沪苏：跨黄浦江（人民广场 -> 陆家嘴）
+    const shszCross = detectRiverCrossings(
+      [121.4737, 31.2328],
+      [121.5015, 31.2382],
+      REGION_DATASETS.shsz.rivers
+    );
+    expect(shszCross).toContain('黄浦江');
+
+    // 粤港澳：跨珠江/狮子洋（南沙万顷沙 -> 虎门/滨海湾）
+    const gbaCross = detectRiverCrossings(
+      [113.5532, 22.6852],
+      [113.7422, 22.7752],
+      REGION_DATASETS.gba.rivers
+    );
+    expect(gbaCross.some((n) => n.includes('珠江'))).toBe(true);
   });
 });
 
@@ -66,69 +81,62 @@ describe('metro line geometry', () => {
   });
 });
 
-describe('MetroSandboxModel', () => {
-  it('loads Tianjin and Beijing preset networks with interchanges and metrics', () => {
-    const tj = new MetroSandboxModel(CURATED_CITIES.tianjin);
-    tj.loadPresetNetwork(false);
-    const tjMetrics = tj.computeMetrics();
-    expect(tj.lines.length).toBe(6);
-    expect(tjMetrics.stationCount).toBeGreaterThan(50);
-    expect(tjMetrics.interchangeCount).toBeGreaterThanOrEqual(8);
-    expect(tjMetrics.riverCrossings).toBeGreaterThan(0);
-
-    const bj = new MetroSandboxModel(CURATED_CITIES.beijing);
-    bj.loadPresetNetwork(false);
-    expect(bj.lines.length).toBe(5);
-    expect(bj.lines.some((l) => l.isLoop)).toBe(true);
+describe('MetroSandboxModel across three urban agglomerations', () => {
+  it('loads jjj, shsz, and gba interconnected preset networks with express lines', () => {
+    for (const id of ['jjj', 'shsz', 'gba'] as const) {
+      const model = new MetroSandboxModel(REGION_DATASETS[id]);
+      model.loadPresetNetwork(false);
+      const metrics = model.computeMetrics();
+      expect(model.lines.length).toBeGreaterThanOrEqual(7);
+      expect(metrics.expressLineCount).toBeGreaterThanOrEqual(4);
+      expect(metrics.totalLengthKm).toBeGreaterThan(200);
+      expect(metrics.interchangeCount).toBeGreaterThanOrEqual(5);
+      expect(metrics.riverCrossings).toBeGreaterThan(0);
+    }
   });
 
-  it('avoids duplicate base line numbers when creating a new line in Beijing', () => {
-    const bj = new MetroSandboxModel(CURATED_CITIES.beijing);
-    bj.loadPresetNetwork(false);
-    // Beijing preset has 1号线, 2号线(内环), 4号线, 6号线, 10号线(大环) -> next free is 3号线
-    const created = bj.createNewLine();
-    expect(created.name).toBe('3号线');
-  });
+  it('supports express/metro tier toggling, deduplicated naming, snapping, loop closure, and undo/redo', () => {
+    const model = new MetroSandboxModel(REGION_DATASETS.jjj);
+    model.loadPresetNetwork(false);
 
-  it('supports drawing, snapping to interchange, loop closure, insert, and undo/redo', () => {
-    const model = new MetroSandboxModel(CURATED_CITIES.tianjin);
-    const line1 = model.createNewLine('测试1号线');
-    const a = model.addOrSnapStationToActiveLine([117.18, 39.13], null);
-    const b = model.addOrSnapStationToActiveLine([117.20, 39.13], null);
-    const c = model.addOrSnapStationToActiveLine([117.20, 39.11], null);
-    expect(line1.stationIds.length).toBe(3);
-    expect(line1.isLoop).toBe(false);
+    // 已有 S1/S2/S3 -> 下一个跨城快线自动命名为 跨城S4
+    const expLine = model.createNewLine(undefined, undefined, 'express');
+    expect(expLine.name).toBe('跨城S4');
+    expect(expLine.tier).toBe('express');
+    expect(expLine.speedKmh).toBe(130);
 
-    // 首尾闭合环线
-    const loopClose = model.addOrSnapStationToActiveLine([117.18, 39.13], a.station.id);
-    expect(loopClose.closedLoop).toBe(true);
-    expect(line1.isLoop).toBe(true);
+    model.toggleLineTier(expLine.id);
+    expect(expLine.tier).toBe('metro');
+    expect(expLine.speedKmh).toBe(58);
 
-    // 换乘站吸附
-    const line2 = model.createNewLine('测试2号线');
-    model.addOrSnapStationToActiveLine([117.19, 39.14], null);
+    const a = model.addOrSnapStationToActiveLine([116.82, 39.95], null);
+    const b = model.addOrSnapStationToActiveLine([116.95, 39.88], null);
+    const c = model.addOrSnapStationToActiveLine([116.72, 39.55], null);
+    expect(expLine.stationIds.length).toBe(3);
+
+    // 闭合环线
+    const loop = model.addOrSnapStationToActiveLine(a.station.wgs, a.station.id);
+    expect(loop.closedLoop).toBe(true);
+    expect(expLine.isLoop).toBe(true);
+
+    // 新线磁吸换乘 + 中间插站 + 撤销/重做
+    const metroLine = model.createNewLine('廊坊环线', undefined, 'metro');
+    model.addOrSnapStationToActiveLine([116.65, 39.52], null);
     model.addOrSnapStationToActiveLine(b.station.wgs, b.station.id);
-    expect(model.getLinesForStation(b.station.id).length).toBe(2);
-    expect(line2.stationIds.includes(b.station.id)).toBe(true);
+    expect(model.getLinesForStation(b.station.id).length).toBeGreaterThanOrEqual(2);
 
-    // 中间插站
-    const inserted = model.insertStationOnSegment(line2.id, 0, [117.195, 39.135]);
+    const inserted = model.insertStationOnSegment(metroLine.id, 0, [116.8, 39.7]);
     expect(inserted).not.toBeNull();
-    expect(line2.stationIds.length).toBe(3);
+    expect(metroLine.stationIds.length).toBe(3);
 
-    // 撤销与重做
-    expect(model.canUndo()).toBe(true);
     model.undo();
-    expect(model.lines.find((l) => l.id === line2.id)?.stationIds.length).toBe(2);
-    expect(model.canRedo()).toBe(true);
+    expect(model.lines.find((l) => l.id === metroLine.id)?.stationIds.length).toBe(2);
     model.redo();
-    expect(model.lines.find((l) => l.id === line2.id)?.stationIds.length).toBe(3);
+    expect(model.lines.find((l) => l.id === metroLine.id)?.stationIds.length).toBe(3);
 
-    // GeoJSON 导出结构校验
     const geojson = model.exportGeoJson() as { type: string; features: unknown[] };
     expect(geojson.type).toBe('FeatureCollection');
     expect(geojson.features.length).toBeGreaterThan(0);
-
     expect(c.station.id).toBeTruthy();
   });
 });

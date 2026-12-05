@@ -1,6 +1,6 @@
-import type { CityDataset, CityId } from '../types';
-import { CURATED_CITIES } from './curatedCities';
+import type { RegionDataset, RegionId } from '../types';
+import { REGION_DATASETS } from './curatedCities';
 
-export async function loadCityDataset(cityId: CityId): Promise<CityDataset> {
-  return CURATED_CITIES[cityId];
+export async function loadRegionDataset(regionId: RegionId): Promise<RegionDataset> {
+  return REGION_DATASETS[regionId];
 }

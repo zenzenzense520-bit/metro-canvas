@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "MetroCanvas：基于真实高德/ArcGIS/OSM 底图的城市地铁沙盘设计器（天津 / 北京城六区）",
+  "description": "MetroCanvas：都市圈跨城地铁规划沙盘（京津廊北三县 · 沪苏一体化 · 粤港澳广佛莞深港）",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 43210",
     "typecheck": "tsc --noEmit",
